@@ -1,0 +1,10 @@
+# Core LangChain packages
+langchain==0.3.1
+langchain-ollama>=0.1.0       # For Ollama LLaMA 3
+langchain-huggingface>=0.1.0 # For HuggingFace embeddings
+
+# Vector store
+chromadb>=0.3.22
+
+# Embeddings
+sentence-transformers>=2.2.2
