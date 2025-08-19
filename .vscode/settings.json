@@ -2,5 +2,10 @@
   "projectManager.git.baseFolders": ["workspace"],
   "[python]": {
     "editor.defaultFormatter": "ms-python.black-formatter"
-  }
+  },
+  "python.analysis.extraPaths": [
+    "./third_party/XAgent/XAgent/ai_functions/request",
+    "./third_party/XAgent/XAgent/py-backend",
+    "./apps/server/agents"
+  ]
 }

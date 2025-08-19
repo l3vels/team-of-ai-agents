@@ -1,91 +1,95 @@
+import asyncio
 from typing import List, Optional
+from langchain_community.llms import Ollama
+from langchain.vectorstores import Chroma
+from langchain.embeddings import HuggingFaceEmbeddings
+from langchain.schema import AIMessage
 
-from langchain.agents import AgentType, initialize_agent
-from langchain.schema import AIMessage, SystemMessage
-from langchain_community.chat_models import ChatOpenAI
+# -------------------------------
+# System message
+# -------------------------------
+system_message = "You are a helpful LLaMA 3 AI assistant."
 
-from agents.agent_simulations.agent.dialogue_agent import DialogueAgent
-from agents.conversational.output_parser import ConvoOutputParser
-from config import Config
-from memory.zep.zep_memory import ZepMemory
-from services.run_log import RunLogsManager
-from typings.agent import AgentWithConfigsOutput
+# -------------------------------
+# Minimal tools
+# -------------------------------
+class ConvoOutputParser:
+    def parse(self, text):
+        # Simple pass-through parser
+        return text
 
+def get_tools(names):
+    return [
+        {"name": "echo", "func": lambda x: x, "description": "Echo input"}
+    ]
 
-class DialogueAgentWithTools(DialogueAgent):
+# -------------------------------
+# DialogueAgentWithTools class using dict-style agent
+# -------------------------------
+class DialogueAgentWithTools:
     def __init__(
         self,
-        name: str,
-        agent_with_configs: AgentWithConfigsOutput,
-        system_message: SystemMessage,
-        model: ChatOpenAI,
-        tools: List[any],
-        session_id: str,
-        sender_name: str,
-        is_memory: bool = False,
-        run_logs_manager: Optional[RunLogsManager] = None,
-        **tool_kwargs,
-    ) -> None:
-        super().__init__(name, agent_with_configs, system_message, model)
-        self.tools = tools
-        self.session_id = session_id
-        self.sender_name = sender_name
-        self.is_memory = is_memory
-        self.run_logs_manager = run_logs_manager
+        tools: Optional[List] = None,
+        model: Optional[Ollama] = None,
+        memory_dir: str = "./chroma_db"
+    ):
+        self.model = model or Ollama(model="llama3")
+        self.tools = tools or get_tools(["echo"])
+        self.message_history = []
 
-    def send(self) -> str:
-        """
-        Applies the chatmodel to the message history
-        and returns the message string
-        """
-
-        memory: ZepMemory
-
-        # FIXME: This is a hack to get the memory working
-        # if self.is_memory:
-        memory = ZepMemory(
-            session_id=self.session_id,
-            url=Config.ZEP_API_URL,
-            api_key=Config.ZEP_API_KEY,
-            memory_key="chat_history",
-            return_messages=True,
+        # Initialize ChromaDB memory with HuggingFace embeddings
+        self.memory = Chroma(
+            embedding_function=HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2"),
+            collection_name="conversational_memory",
+            persist_directory=memory_dir
         )
 
-        memory.human_name = self.sender_name
-        memory.ai_name = self.agent_with_configs.agent.name
-        memory.auto_save = False
-        # else:
-        #     memory = ConversationBufferMemory(
-        #         memory_key="chat_history", return_messages=True
-        #     )
+        # Dict-style agent components
+        self.agent = {
+            "llm": self.model,
+            "tools": self.tools,
+            "system_message": system_message,
+            "output_parser": ConvoOutputParser(),
+            "max_iterations": 5,
+        }
 
-        callbacks = []
+    async def ask(self, user_input: str) -> str:
+        # Store user input in Chroma memory
+        self.memory.add_texts([user_input])
 
-        if self.run_logs_manager:
-            self.model.callbacks = [self.run_logs_manager.get_agent_callback_handler()]
-            callbacks.append(self.run_logs_manager.get_agent_callback_handler())
+        # Build prompt from message history
+        context = "\n".join(self.message_history)
+        prompt = f"{context}\nUser: {user_input}"
 
-        agent = initialize_agent(
-            self.tools,
-            self.model,
-            agent=AgentType.CHAT_CONVERSATIONAL_REACT_DESCRIPTION,
-            verbose=True,
-            handle_parsing_errors=True,
-            memory=memory,
-            callbacks=callbacks,
-            agent_kwargs={
-                "system_message": self.system_message.content,
-                "output_parser": ConvoOutputParser(),
-            },
-        )
+        # Generate response using the model directly
+        response_obj = self.agent["llm"].generate([prompt])
+        response_text = response_obj.generations[0][0].text
 
-        prompt = "\n".join(self.message_history + [self.prefix])
+        # Add response to history and memory
+        self.message_history.append(user_input)
+        self.message_history.append(response_text)
+        self.memory.add_texts([response_text])
 
-        res = agent.run(input=prompt)
+        # Wrap in AIMessage (optional)
+        return AIMessage(content=response_text).content
 
-        # FIXME: is memory
-        # memory.save_ai_message(res)
+# -------------------------------
+# Local test run
+# -------------------------------
+async def main():
+    agent = DialogueAgentWithTools()
 
-        message = AIMessage(content=res)
+    test_inputs = [
+        "Hello, how are you?",
+        "What is 2 + 2?",
+        "Tell me a joke."
+    ]
 
-        return message.content
+    for user_input in test_inputs:
+        response = await agent.ask(user_input)
+        print(f"User: {user_input}")
+        print(f"AI: {response}")
+        print("-" * 50)
+
+if __name__ == "__main__":
+    asyncio.run(main())
